@@ -38,7 +38,11 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.LiquidBlock;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -151,6 +155,7 @@ public class AntiWitherEntity extends Monster {
             return;
         }
         keepAltitude();
+        if (tickCount % 5 == 0) breakContactBlocks();
         float frac = getHealth() / getMaxHealth();
 
         if (!isFieldActive() && fieldsUsed < MAX_FIELDS && frac <= FIELD_TRIGGER) {
@@ -225,6 +230,35 @@ public class AntiWitherEntity extends Monster {
             bolt.moveTo(x, y, z);
             bolt.setVisualOnly(true);
             sl.addFreshEntity(bolt);
+        }
+    }
+
+    /** Rompe bloques en una esfera (explosiones/ondas). Respeta mobGriefing y la resistencia a explosiones. */
+    public static int breakSphere(Level level, BlockPos c, int r, float maxResistance, net.minecraft.world.entity.Entity src, int maxBlocks) {
+        if (!(level instanceof ServerLevel sl) || !sl.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) return 0;
+        int n = 0;
+        for (BlockPos p : BlockPos.betweenClosed(c.offset(-r, -r, -r), c.offset(r, r, r))) {
+            if (p.distSqr(c) > r * r) continue;
+            BlockState st = level.getBlockState(p);
+            if (st.isAir() || st.is(BlockTags.WITHER_IMMUNE) || st.getDestroySpeed(level, p) < 0
+                    || st.getBlock() instanceof LiquidBlock || st.getBlock().getExplosionResistance() > maxResistance) continue;
+            if (n >= maxBlocks) break;
+            sl.destroyBlock(p.immutable(), level.random.nextFloat() < 0.25F, src);
+            n++;
+        }
+        return n;
+    }
+
+    /** Como el wither: destruye los bloques que toca su cuerpo (menos los inmunes al wither). */
+    private void breakContactBlocks() {
+        if (!(level() instanceof ServerLevel sl) || !sl.getGameRules().getBoolean(GameRules.RULE_MOBGRIEFING)) return;
+        AABB bb = getBoundingBox().inflate(1.0, 0.5, 1.0);
+        int n = 0;
+        for (BlockPos p : BlockPos.betweenClosed(BlockPos.containing(bb.minX, bb.minY, bb.minZ), BlockPos.containing(bb.maxX, bb.maxY, bb.maxZ))) {
+            BlockState st = level().getBlockState(p);
+            if (st.isAir() || st.is(BlockTags.WITHER_IMMUNE) || st.getDestroySpeed(level(), p) < 0 || st.getBlock() instanceof LiquidBlock) continue;
+            if (n++ >= 40) break;
+            sl.destroyBlock(p.immutable(), true, this);
         }
     }
 
@@ -352,6 +386,7 @@ public class AntiWitherEntity extends Monster {
         fx(AntiWitherMod.ENERGY_ORB, c.x, c.y, c.z, 60, 1.0, 0.4);
         level().playSound(null, getX(), getY(), getZ(), SoundEvents.WARDEN_SONIC_BOOM, SoundSource.HOSTILE, 4.0F, 0.8F);
         level().playSound(null, getX(), getY(), getZ(), SoundEvents.GENERIC_EXPLODE.value(), SoundSource.HOSTILE, 3.0F, 0.7F);
+        breakSphere(level(), blockPosition().above(), 5, 6.0F, this, 150); // la onda rompe bloques cercanos
         for (LivingEntity e : level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(12),
                 e -> e != this && e.isAlive() && !(e instanceof AntiWitherEntity))) {
             if (e.distanceTo(this) > 12) continue;

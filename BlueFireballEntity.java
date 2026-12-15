@@ -76,6 +76,9 @@ public class BlueFireballEntity extends Fireball {
         }
         sl.playSound(null, x, y, z, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.HOSTILE, 1.5F, 1.4F);
         sl.playSound(null, x, y, z, SoundEvents.FIRECHARGE_USE, SoundSource.HOSTILE, 1.5F, 0.6F);
+        Vec3 mv = getDeltaMovement();
+        Vec3 loc = result.getLocation().add(mv.lengthSqr() > 1.0E-4 ? mv.normalize().scale(0.5) : Vec3.ZERO);
+        AntiWitherEntity.breakSphere(sl, BlockPos.containing(loc), 2, 6.0F, this, 60); // rompe bloques como el wither
         igniteArea(sl, blockPosition(), 2);
         discard();
     }
