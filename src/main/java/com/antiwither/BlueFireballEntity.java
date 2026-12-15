@@ -7,6 +7,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.Fireball;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameRules;
@@ -43,7 +44,7 @@ public class BlueFireballEntity extends Fireball {
             double sp = Math.min(d.length(), 1.7);
             if (sp > 0.01) {
                 Vec3 want = homing.getEyePosition().subtract(position()).normalize();
-                setDeltaMovement(d.normalize().lerp(want, 0.08).normalize().scale(sp));
+                setDeltaMovement(d.normalize().lerp(want, homing instanceof Player ? 0.04 : 0.08).normalize().scale(sp));
                 hasImpulse = true;
             }
         }
@@ -58,8 +59,13 @@ public class BlueFireballEntity extends Fireball {
 
         for (LivingEntity e : sl.getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(3.5),
                 en -> !(en instanceof AntiWitherEntity))) {
-            e.hurt(damageSources().indirectMagic(this, getOwner()), 12.0F);
-            e.igniteForSeconds(6);
+            if (e instanceof Player) { // jugadores: dano reducido y la armadura SI cuenta
+                e.hurt(damageSources().fireball(this, getOwner()), 12.0F * AntiWitherEntity.PLAYER_DAMAGE_MULT);
+                e.igniteForSeconds(3);
+            } else { // otros mobs: dano completo como antes
+                e.hurt(damageSources().indirectMagic(this, getOwner()), 12.0F);
+                e.igniteForSeconds(6);
+            }
         }
         double x = getX(), y = getY(), z = getZ();
         sl.sendParticles(AntiWitherMod.BLUE_FLAME, x, y, z, 35, 0.6, 0.6, 0.6, 0.12);

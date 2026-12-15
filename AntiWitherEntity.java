@@ -49,10 +49,12 @@ public class AntiWitherEntity extends Monster {
     private static final EntityDataAccessor<Boolean> FIELD_ACTIVE =
             SynchedEntityData.defineId(AntiWitherEntity.class, EntityDataSerializers.BOOLEAN);
 
-    private static final int MAX_FIELDS = 2;
+    /** Multiplicador de dano SOLO contra jugadores (los demas mobs reciben el dano completo). */
+    public static final float PLAYER_DAMAGE_MULT = 0.5F;
+    private static final int MAX_FIELDS = 1;
     private static final float FIELD_TRIGGER = 0.10F;
-    private static final float FIELD_END = 0.50F;
-    private static final float FIELD_HEAL = 0.4F;
+    private static final float FIELD_END = 0.35F;
+    private static final float FIELD_HEAL = 0.25F;
 
     public final AnimationState idleState = new AnimationState();
     private final ServerBossEvent bossEvent = new ServerBossEvent(this.getDisplayName(),
@@ -148,7 +150,6 @@ public class AntiWitherEntity extends Monster {
             bossEvent.setProgress(1.0F);
             return;
         }
-        stormTick();
         keepAltitude();
         float frac = getHealth() / getMaxHealth();
 
@@ -190,7 +191,6 @@ public class AntiWitherEntity extends Monster {
             setInvisible(true);
             setInvulnerable(true);
             playSound(SoundEvents.WITHER_AMBIENT, 5.0F, 0.5F);
-            startStorm(sl);
         }
         setTarget(null);
         setDeltaMovement(Vec3.ZERO);
@@ -219,18 +219,6 @@ public class AntiWitherEntity extends Monster {
         }
     }
 
-    private void startStorm(ServerLevel sl) { sl.setWeatherParameters(0, 24000, true, true); }
-
-    /** Mantiene la tormenta mientras viva y lanza rayos decorativos cerca. */
-    private void stormTick() {
-        ServerLevel sl = (ServerLevel) level();
-        if (tickCount % 100 == 0 && !sl.isThundering()) startStorm(sl);
-        if (random.nextInt(160) == 0) {
-            double x = getX() + (random.nextDouble() - 0.5) * 48, z = getZ() + (random.nextDouble() - 0.5) * 48;
-            lightning(sl, x, sl.getHeight(Heightmap.Types.MOTION_BLOCKING, (int) x, (int) z), z);
-        }
-    }
-
     private void lightning(ServerLevel sl, double x, double y, double z) {
         LightningBolt bolt = EntityType.LIGHTNING_BOLT.create(sl);
         if (bolt != null) {
@@ -240,21 +228,11 @@ public class AntiWitherEntity extends Monster {
         }
     }
 
-    /** Al morir se despeja el cielo (si no queda otro Soul Charged Wither vivo). */
-    @Override
-    public void die(DamageSource src) {
-        super.die(src);
-        if (level() instanceof ServerLevel sl) {
-            boolean other = !sl.getEntities(AntiWitherMod.ANTI_WITHER, e -> e != this && e.isAlive()).isEmpty();
-            if (!other) sl.setWeatherParameters(6000, 0, false, false);
-        }
-    }
-
     /** Nunca baja al suelo: si hay terreno a menos de 5 bloques debajo, sube. */
     private void keepAltitude() {
         Vec3 p = position();
         BlockHitResult h = level().clip(new ClipContext(p, p.add(0, -8, 0), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this));
-        if (h.getType() == HitResult.Type.BLOCK && p.y - h.getLocation().y < 5.0) {
+        if (h.getType() == HitResult.Type.BLOCK && p.y - h.getLocation().y < 2.5) {
             setDeltaMovement(getDeltaMovement().add(0, 0.1, 0));
             hasImpulse = true;
         }
@@ -262,13 +240,17 @@ public class AntiWitherEntity extends Monster {
 
     @Override
     public boolean hurt(DamageSource src, float amount) {
-        if (isFieldActive() && !src.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) amount *= 0.4F;
+        if (isFieldActive() && !src.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) amount *= 0.75F;
         boolean r = super.hurt(src, amount);
         if (r && !level().isClientSide && teleportCd > 20 && getTarget() != null && random.nextInt(10) == 0) {
             teleportAway(getTarget());
             teleportCd = 80;
         }
         return r;
+    }
+
+    private static float dmg(LivingEntity e, float base) {
+        return e instanceof Player ? base * PLAYER_DAMAGE_MULT : base;
     }
 
     // ---------------- Utilidades de particulas ----------------
@@ -296,7 +278,7 @@ public class AntiWitherEntity extends Monster {
             f.setOwner(this);
             f.setHoming(t);
             f.setPos(from.add(dir));
-            f.setDeltaMovement(dir.scale(1.3));
+            f.setDeltaMovement(dir.scale(t instanceof Player ? 0.9 : 1.3)); // mas lenta contra jugadores
             level().addFreshEntity(f);
             fx(AntiWitherMod.BLUE_FLAME, from.x, from.y, from.z, 8, 0.2, 0.05);
         }
@@ -326,8 +308,8 @@ public class AntiWitherEntity extends Monster {
                 double proj = toE.dot(dir);
                 if (proj < 0 || proj > len + 1) continue;
                 if (toE.subtract(dir.scale(proj)).length() < 2.2) {
-                    e.hurt(damageSources().mobAttack(this), 7.0F);
-                    e.igniteForSeconds(8);
+                    e.hurt(damageSources().mobAttack(this), dmg(e, 7.0F));
+                    e.igniteForSeconds(e instanceof Player ? 4 : 8);
                 }
             }
         }
@@ -373,8 +355,8 @@ public class AntiWitherEntity extends Monster {
         for (LivingEntity e : level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(12),
                 e -> e != this && e.isAlive() && !(e instanceof AntiWitherEntity))) {
             if (e.distanceTo(this) > 12) continue;
-            e.hurt(damageSources().mobAttack(this), 9.0F);
-            e.igniteForSeconds(4);
+            e.hurt(damageSources().mobAttack(this), dmg(e, 9.0F));
+            e.igniteForSeconds(e instanceof Player ? 2 : 4);
             Vec3 away = e.position().subtract(position()).multiply(1, 0, 1);
             away = away.lengthSqr() < 0.01 ? new Vec3(1, 0, 0) : away.normalize();
             e.push(away.x * 1.8, 0.7, away.z * 1.8);
@@ -424,13 +406,15 @@ public class AntiWitherEntity extends Monster {
             float hp = getHealth() / getMaxHealth();
             double aggr = hp < 0.25F ? 0.5 : hp < 0.5F ? 0.7 : 1.0; // cuanto menos vida, mas rapido ataca
             double dist = distanceTo(t);
+            boolean vsPlayer = t instanceof Player;
+            double slow = vsPlayer ? 1.8 : 1.0; // ataca menos seguido a jugadores
 
             // Movimiento agresivo: se pega al objetivo y lo rodea rapido
-            double radius = dist > 30 ? 4 : 9;
+            double radius = dist > 30 ? 4 : (vsPlayer ? 6 : 9);
             double a = tickCount * 0.04 * (hp < 0.5F ? 1.6 : 1.0);
             getMoveControl().setWantedPosition(t.getX() + Math.cos(a) * radius,
-                    t.getY() + 7 + Math.sin(tickCount * 0.07) * 2.0, t.getZ() + Math.sin(a) * radius,
-                    dist > 30 ? 2.0 : 1.5);
+                    t.getY() + (vsPlayer ? 3.0 : 7.0) + Math.sin(tickCount * 0.07) * 1.5, t.getZ() + Math.sin(a) * radius,
+                    dist > 30 ? 2.0 : (vsPlayer ? 1.0 : 1.5));
 
             if (isFieldActive()) return; // mientras se cura no ataca
 
@@ -459,22 +443,23 @@ public class AntiWitherEntity extends Monster {
             }
             if (--fireCd <= 0 && (hasLineOfSight(t) || random.nextInt(4) == 0)) {
                 int count = hp < 0.25F ? 5 : hp < 0.5F ? 3 : hp < 0.75F ? 2 : 1;
+                if (vsPlayer) count = Math.min(count, 3);
                 shootFireballs(t, count);
-                fireCd = (int) (14 * aggr) + random.nextInt(4);
+                fireCd = (int) (14 * aggr * slow) + random.nextInt(4);
             }
             if (--flameCd <= 0 && dist < 30) {
                 flameTicks = 60;
-                flameCd = (int) (130 * aggr);
+                flameCd = (int) (130 * aggr * slow);
                 playSound(SoundEvents.BLAZE_SHOOT, 3.0F, 0.5F);
             }
             if (--meteorCd <= 0 && hp < 0.75F) {
-                meteorTicks = 36;
-                meteorCd = (int) (260 * aggr);
+                meteorTicks = vsPlayer ? 24 : 36;
+                meteorCd = (int) (260 * aggr * slow);
                 playSound(SoundEvents.WITHER_AMBIENT, 4.0F, 0.6F);
             }
             if (--novaCd <= 0 && dist < 14) {
                 novaCharge = 25;
-                novaCd = (int) (200 * aggr);
+                novaCd = (int) (200 * aggr * slow);
                 playSound(SoundEvents.WARDEN_SONIC_CHARGE, 4.0F, 0.9F);
             }
             if (--teleportCd <= 0) {
