@@ -93,7 +93,7 @@ public class AntiWitherEntity extends Monster {
         this.goalSelector.addGoal(5, new WaterAvoidingRandomFlyingGoal(this, 1.0));
         this.goalSelector.addGoal(6, new LookAtPlayerGoal(this, Player.class, 32.0F));
         this.targetSelector.addGoal(1, new HurtByTargetGoal(this));
-        this.targetSelector.addGoal(2, new NearestAttackableTargetGoal<>(this, Player.class, 0, false, false, e -> true));
+        this.targetSelector.addGoal(2, new NearestAttackableTargetGoal<>(this, LivingEntity.class, 0, false, false, e -> !(e instanceof AntiWitherEntity)));
     }
 
     @Override
@@ -134,6 +134,7 @@ public class AntiWitherEntity extends Monster {
     @Override
     protected void customServerAiStep() {
         super.customServerAiStep();
+        keepAltitude();
         float frac = getHealth() / getMaxHealth();
 
         if (!isFieldActive() && fieldsUsed < MAX_FIELDS && frac <= FIELD_TRIGGER) {
@@ -163,6 +164,16 @@ public class AntiWitherEntity extends Monster {
             }
         }
         bossEvent.setProgress(getHealth() / getMaxHealth());
+    }
+
+    /** Nunca baja al suelo: si hay terreno a menos de 5 bloques debajo, sube. */
+    private void keepAltitude() {
+        Vec3 p = position();
+        BlockHitResult h = level().clip(new ClipContext(p, p.add(0, -8, 0), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this));
+        if (h.getType() == HitResult.Type.BLOCK && p.y - h.getLocation().y < 5.0) {
+            setDeltaMovement(getDeltaMovement().add(0, 0.1, 0));
+            hasImpulse = true;
+        }
     }
 
     @Override
@@ -334,7 +345,7 @@ public class AntiWitherEntity extends Monster {
             double radius = dist > 30 ? 4 : 9;
             double a = tickCount * 0.04 * (hp < 0.5F ? 1.6 : 1.0);
             getMoveControl().setWantedPosition(t.getX() + Math.cos(a) * radius,
-                    t.getY() + 4 + Math.sin(tickCount * 0.07) * 2.5, t.getZ() + Math.sin(a) * radius,
+                    t.getY() + 7 + Math.sin(tickCount * 0.07) * 2.0, t.getZ() + Math.sin(a) * radius,
                     dist > 30 ? 2.0 : 1.5);
 
             if (isFieldActive()) return; // mientras se cura no ataca

@@ -11,7 +11,7 @@ import net.minecraft.world.entity.projectile.Fireball;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.GameRules;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.block.BaseFireBlock;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
@@ -80,8 +80,10 @@ public class BlueFireballEntity extends Fireball {
         for (BlockPos p : BlockPos.betweenClosed(c.offset(-r, -1, -r), c.offset(r, 1, r))) {
             if (p.distSqr(c) > r * r + 1) continue;
             if (level.random.nextFloat() > 0.65F) continue;
-            if (level.getBlockState(p).isAir() && BaseFireBlock.canBePlacedAt(level, p, Direction.UP)) {
-                level.setBlockAndUpdate(p, BaseFireBlock.getState(level, p));
+            BlockPos below = p.below();
+            if (level.getBlockState(p).isAir() && level.getBlockState(below).isFaceSturdy(level, below, Direction.UP)) {
+                // Siempre fuego de almas (azul). Flag 2 = sin actualizar vecinos, para que no se apague en bloques normales.
+                level.setBlock(p, Blocks.SOUL_FIRE.defaultBlockState(), 2);
             }
         }
     }
