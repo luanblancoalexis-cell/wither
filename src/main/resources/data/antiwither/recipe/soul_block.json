@@ -1,0 +1,3 @@
+{"type":"minecraft:crafting_shapeless","category":"building",
+ "ingredients":[{"item":"minecraft:soul_sand"},{"item":"minecraft:soul_sand"},{"item":"minecraft:soul_sand"},{"item":"minecraft:soul_sand"},{"item":"minecraft:sculk_shard"}],
+ "result":{"id":"antiwither:soul_block","count":1}}

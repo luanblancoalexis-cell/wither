@@ -1,0 +1,4 @@
+{"type":"minecraft:crafting_shaped","category":"misc",
+ "pattern":["GGG","GSG","OOO"],
+ "key":{"G":{"item":"minecraft:glass"},"S":{"item":"antiwither:soul_nether_star"},"O":{"item":"minecraft:obsidian"}},
+ "result":{"id":"antiwither:soul_beacon","count":1}}

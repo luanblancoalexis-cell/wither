@@ -414,7 +414,7 @@ public class AntiWitherEntity extends Monster {
     @Override
     protected void dropCustomDeathLoot(ServerLevel level, DamageSource source, boolean recentlyHit) {
         super.dropCustomDeathLoot(level, source, recentlyHit);
-        spawnAtLocation(new ItemStack(Items.NETHER_STAR, 3));
+        spawnAtLocation(new ItemStack(AntiWitherMod.SOUL_NETHER_STAR));
     }
 
     @Override public void setCustomName(Component name) { super.setCustomName(name); bossEvent.setName(getDisplayName()); }

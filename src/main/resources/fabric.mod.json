@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "antiwither",
   "version": "${version}",
-  "name": "Anti-Wither",
+  "name": "Soul Charged Wither",
   "description": "Un jefe volador con fuego azul, llamaradas, teletransporte y campo de curacion.",
   "authors": ["Tu"],
   "license": "MIT",
