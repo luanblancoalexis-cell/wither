@@ -148,7 +148,6 @@ public class AntiWitherEntity extends Monster {
             bossEvent.setProgress(1.0F);
             return;
         }
-        stormTick();
         keepAltitude();
         float frac = getHealth() / getMaxHealth();
 
@@ -190,7 +189,6 @@ public class AntiWitherEntity extends Monster {
             setInvisible(true);
             setInvulnerable(true);
             playSound(SoundEvents.WITHER_AMBIENT, 5.0F, 0.5F);
-            startStorm(sl);
         }
         setTarget(null);
         setDeltaMovement(Vec3.ZERO);
@@ -219,34 +217,12 @@ public class AntiWitherEntity extends Monster {
         }
     }
 
-    private void startStorm(ServerLevel sl) { sl.setWeatherParameters(0, 24000, true, true); }
-
-    /** Mantiene la tormenta mientras viva y lanza rayos decorativos cerca. */
-    private void stormTick() {
-        ServerLevel sl = (ServerLevel) level();
-        if (tickCount % 100 == 0 && !sl.isThundering()) startStorm(sl);
-        if (random.nextInt(160) == 0) {
-            double x = getX() + (random.nextDouble() - 0.5) * 48, z = getZ() + (random.nextDouble() - 0.5) * 48;
-            lightning(sl, x, sl.getHeight(Heightmap.Types.MOTION_BLOCKING, (int) x, (int) z), z);
-        }
-    }
-
     private void lightning(ServerLevel sl, double x, double y, double z) {
         LightningBolt bolt = EntityType.LIGHTNING_BOLT.create(sl);
         if (bolt != null) {
             bolt.moveTo(x, y, z);
             bolt.setVisualOnly(true);
             sl.addFreshEntity(bolt);
-        }
-    }
-
-    /** Al morir se despeja el cielo (si no queda otro Soul Charged Wither vivo). */
-    @Override
-    public void die(DamageSource src) {
-        super.die(src);
-        if (level() instanceof ServerLevel sl) {
-            boolean other = !sl.getEntities(AntiWitherMod.ANTI_WITHER, e -> e != this && e.isAlive()).isEmpty();
-            if (!other) sl.setWeatherParameters(6000, 0, false, false);
         }
     }
 

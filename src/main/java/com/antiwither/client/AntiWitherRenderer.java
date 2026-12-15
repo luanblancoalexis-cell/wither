@@ -3,6 +3,7 @@ package com.antiwither.client;
 import com.antiwither.AntiWitherEntity;
 import com.antiwither.AntiWitherMod;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
@@ -17,11 +18,13 @@ import net.minecraft.util.Mth;
 
 public class AntiWitherRenderer extends MobRenderer<AntiWitherEntity, AntiWitherModel> {
     private static final ResourceLocation TEXTURE = AntiWitherMod.id("textures/entity/anti_wither.png");
+    private static final ResourceLocation AURA_TEX = AntiWitherMod.id("textures/entity/aura_swirl.png");
     private static final ResourceLocation SHIELD_TEX = AntiWitherMod.id("textures/entity/field_shield.png");
 
     public AntiWitherRenderer(EntityRendererProvider.Context ctx) {
         super(ctx, new AntiWitherModel(ctx.bakeLayer(AntiWitherModel.LAYER_LOCATION)), 1.0F);
         this.addLayer(new GlowLayer(this));
+        this.addLayer(new AuraLayer(this, new AntiWitherModel(ctx.bakeLayer(AntiWitherModel.AURA_LAYER))));
         this.addLayer(new ShieldLayer(this, ctx.bakeLayer(ExtraModels.SHIELD)));
     }
 
@@ -42,10 +45,33 @@ public class AntiWitherRenderer extends MobRenderer<AntiWitherEntity, AntiWither
         @Override
         public void render(PoseStack ps, MultiBufferSource buf, int light, AntiWitherEntity e, float limbSwing, float limbSwingAmount,
                            float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
-            if (e.getHealth() >= e.getMaxHealth() * 0.5F && !e.isFieldActive()) return;
-            int a = (int) (70 + 50 * Mth.sin(ageInTicks * 0.2F));
+            boolean strong = e.getHealth() < e.getMaxHealth() * 0.5F || e.isFieldActive();
+            int a = strong ? (int) (110 + 60 * Mth.sin(ageInTicks * 0.2F)) : (int) (55 + 30 * Mth.sin(ageInTicks * 0.15F));
             getParentModel().renderToBuffer(ps, buf.getBuffer(RenderType.eyes(TEXTURE)),
                     LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, (a << 24) | 0xFFFFFF);
+        }
+    }
+
+    /** Aura azulada giratoria alrededor del cuerpo (como el creeper cargado), siempre activa. */
+    static class AuraLayer extends RenderLayer<AntiWitherEntity, AntiWitherModel> {
+        private final AntiWitherModel aura;
+
+        AuraLayer(RenderLayerParent<AntiWitherEntity, AntiWitherModel> parent, AntiWitherModel aura) {
+            super(parent);
+            this.aura = aura;
+        }
+
+        @Override
+        public void render(PoseStack ps, MultiBufferSource buf, int light, AntiWitherEntity e, float limbSwing, float limbSwingAmount,
+                           float partialTick, float ageInTicks, float netHeadYaw, float headPitch) {
+            boolean strong = e.getHealth() < e.getMaxHealth() * 0.5F || e.isFieldActive();
+            float pulse = 0.5F + 0.5F * Mth.sin(ageInTicks * 0.12F);
+            float k = (strong ? 0.85F : 0.55F) + 0.15F * pulse;
+            int r = (int) (150 * k), g = (int) (215 * k), b = (int) (255 * k);
+            aura.setupAnim(e, limbSwing, limbSwingAmount, ageInTicks, netHeadYaw, headPitch);
+            float off = ageInTicks * 0.01F;
+            VertexConsumer vc = buf.getBuffer(RenderType.energySwirl(AURA_TEX, off % 1.0F, (ageInTicks * 0.012F) % 1.0F));
+            aura.renderToBuffer(ps, vc, LightTexture.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 0xFF000000 | (r << 16) | (g << 8) | b);
         }
     }
 

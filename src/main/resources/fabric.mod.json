@@ -4,17 +4,26 @@
   "version": "${version}",
   "name": "Soul Charged Wither",
   "description": "Un jefe volador con fuego azul, llamaradas, teletransporte y campo de curacion.",
-  "authors": ["Tu"],
+  "authors": [
+    "Tu"
+  ],
   "license": "MIT",
   "environment": "*",
   "entrypoints": {
-    "main": ["com.antiwither.AntiWitherMod"],
-    "client": ["com.antiwither.client.AntiWitherClient"]
+    "main": [
+      "com.antiwither.AntiWitherMod"
+    ],
+    "client": [
+      "com.antiwither.client.AntiWitherClient"
+    ]
   },
   "depends": {
     "fabricloader": ">=0.16.0",
     "minecraft": "~1.21.1",
     "java": ">=21",
     "fabric-api": "*"
-  }
+  },
+  "mixins": [
+    "antiwither.mixins.json"
+  ]
 }

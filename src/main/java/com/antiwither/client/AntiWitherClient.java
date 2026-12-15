@@ -2,6 +2,7 @@ package com.antiwither.client;
 
 import com.antiwither.AntiWitherMod;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.particle.v1.ParticleFactoryRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityModelLayerRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
@@ -9,7 +10,9 @@ import net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry;
 public class AntiWitherClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
+        ClientTickEvents.END_CLIENT_TICK.register(SkyTint::tick);
         EntityModelLayerRegistry.registerModelLayer(AntiWitherModel.LAYER_LOCATION, AntiWitherModel::createBodyLayer);
+        EntityModelLayerRegistry.registerModelLayer(AntiWitherModel.AURA_LAYER, () -> AntiWitherModel.createBodyLayer(new net.minecraft.client.model.geom.builders.CubeDeformation(1.0F)));
         EntityModelLayerRegistry.registerModelLayer(ExtraModels.FIREBALL, ExtraModels::fireballLayer);
         EntityModelLayerRegistry.registerModelLayer(ExtraModels.SHIELD, ExtraModels::shieldLayer);
 
