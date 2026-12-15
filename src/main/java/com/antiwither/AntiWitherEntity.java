@@ -243,7 +243,7 @@ public class AntiWitherEntity extends Monster {
             if (st.isAir() || st.is(BlockTags.WITHER_IMMUNE) || st.getDestroySpeed(level, p) < 0
                     || st.getBlock() instanceof LiquidBlock || st.getBlock().getExplosionResistance() > maxResistance) continue;
             if (n >= maxBlocks) break;
-            sl.destroyBlock(p.immutable(), level.random.nextFloat() < 0.25F, src);
+            sl.destroyBlock(p.immutable(), false, src);
             n++;
         }
         return n;
@@ -258,7 +258,7 @@ public class AntiWitherEntity extends Monster {
             BlockState st = level().getBlockState(p);
             if (st.isAir() || st.is(BlockTags.WITHER_IMMUNE) || st.getDestroySpeed(level(), p) < 0 || st.getBlock() instanceof LiquidBlock) continue;
             if (n++ >= 40) break;
-            sl.destroyBlock(p.immutable(), true, this);
+            sl.destroyBlock(p.immutable(), false, this);
         }
     }
 
