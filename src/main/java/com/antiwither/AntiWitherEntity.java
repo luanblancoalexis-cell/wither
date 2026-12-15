@@ -20,6 +20,7 @@ import net.minecraft.world.BossEvent;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.AnimationState;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -36,7 +37,9 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -59,6 +62,10 @@ public class AntiWitherEntity extends Monster {
     // cooldowns (ticks). Se multiplican por "aggr" segun la fase.
     private int fireCd = 30, flameCd = 100, teleportCd = 120, meteorCd = 100, novaCd = 120;
     private int flameTicks = 0, meteorTicks = 0, novaCharge = 0;
+    // animacion de aparicion
+    private static final int INTRO_TICKS = 140;
+    private boolean introDone = false, introStarted = false;
+    private int spawnTicks = 0;
 
     public AntiWitherEntity(EntityType<? extends AntiWitherEntity> type, Level level) {
         super(type, level);
@@ -90,7 +97,9 @@ public class AntiWitherEntity extends Monster {
     @Override
     protected void registerGoals() {
         this.goalSelector.addGoal(1, new CombatGoal());
-        this.goalSelector.addGoal(5, new WaterAvoidingRandomFlyingGoal(this, 1.0));
+        this.goalSelector.addGoal(5, new WaterAvoidingRandomFlyingGoal(this, 1.0) {
+            @Override public boolean canUse() { return introDone && super.canUse(); }
+        });
         this.goalSelector.addGoal(6, new LookAtPlayerGoal(this, Player.class, 32.0F));
         this.targetSelector.addGoal(1, new HurtByTargetGoal(this));
         this.targetSelector.addGoal(2, new NearestAttackableTargetGoal<>(this, LivingEntity.class, 0, false, false, e -> !(e instanceof AntiWitherEntity)));
@@ -134,6 +143,12 @@ public class AntiWitherEntity extends Monster {
     @Override
     protected void customServerAiStep() {
         super.customServerAiStep();
+        if (!introDone) { // durante la aparicion: sin ataques, invisible e invulnerable
+            tickIntro();
+            bossEvent.setProgress(1.0F);
+            return;
+        }
+        stormTick();
         keepAltitude();
         float frac = getHealth() / getMaxHealth();
 
@@ -164,6 +179,75 @@ public class AntiWitherEntity extends Monster {
             }
         }
         bossEvent.setProgress(getHealth() / getMaxHealth());
+    }
+
+    // ---------------- Aparicion + tormenta ----------------
+    private void tickIntro() {
+        ServerLevel sl = (ServerLevel) level();
+        if (!introStarted) {
+            introStarted = true;
+            spawnTicks = INTRO_TICKS;
+            setInvisible(true);
+            setInvulnerable(true);
+            playSound(SoundEvents.WITHER_AMBIENT, 5.0F, 0.5F);
+            startStorm(sl);
+        }
+        setTarget(null);
+        setDeltaMovement(Vec3.ZERO);
+        getNavigation().stop();
+
+        float prog = 1.0F - (float) spawnTicks / INTRO_TICKS;
+        Vec3 c = position().add(0, 2, 0);
+        int n = 3 + (int) (prog * 10);
+        for (int i = 0; i < n; i++) { // almas que llegan en espiral desde todas partes
+            Vec3 dir = new Vec3(random.nextGaussian(), random.nextGaussian() * 0.6, random.nextGaussian()).normalize();
+            Vec3 p = c.add(dir.scale(12 + random.nextDouble() * 6));
+            Vec3 v = dir.scale(-0.34).add(new Vec3(-dir.z, 0, dir.x).scale(0.1));
+            vel(AntiWitherMod.ENERGY_ORB, p, v);
+        }
+        fx(ParticleTypes.SOUL, c.x, c.y, c.z, 2, 2.5, 0.02);
+        if (spawnTicks % 20 == 0) playSound(SoundEvents.WARDEN_HEARTBEAT, 4.0F, 0.6F + prog * 0.8F);
+
+        if (--spawnTicks <= 0) { // las almas se juntan y aparece
+            introDone = true;
+            setInvisible(false);
+            setInvulnerable(false);
+            fx(AntiWitherMod.VOID_SPARK, c.x, c.y, c.z, 200, 1.5, 0.5);
+            fx(AntiWitherMod.BLUE_FLAME, c.x, c.y, c.z, 120, 1.5, 0.25);
+            lightning(sl, getX(), getY(), getZ());
+            playSound(SoundEvents.WITHER_SPAWN, 5.0F, 0.9F);
+        }
+    }
+
+    private void startStorm(ServerLevel sl) { sl.setWeatherParameters(0, 24000, true, true); }
+
+    /** Mantiene la tormenta mientras viva y lanza rayos decorativos cerca. */
+    private void stormTick() {
+        ServerLevel sl = (ServerLevel) level();
+        if (tickCount % 100 == 0 && !sl.isThundering()) startStorm(sl);
+        if (random.nextInt(160) == 0) {
+            double x = getX() + (random.nextDouble() - 0.5) * 48, z = getZ() + (random.nextDouble() - 0.5) * 48;
+            lightning(sl, x, sl.getHeight(Heightmap.Types.MOTION_BLOCKING, (int) x, (int) z), z);
+        }
+    }
+
+    private void lightning(ServerLevel sl, double x, double y, double z) {
+        LightningBolt bolt = EntityType.LIGHTNING_BOLT.create(sl);
+        if (bolt != null) {
+            bolt.moveTo(x, y, z);
+            bolt.setVisualOnly(true);
+            sl.addFreshEntity(bolt);
+        }
+    }
+
+    /** Al morir se despeja el cielo (si no queda otro Soul Charged Wither vivo). */
+    @Override
+    public void die(DamageSource src) {
+        super.die(src);
+        if (level() instanceof ServerLevel sl) {
+            boolean other = !sl.getEntities(AntiWitherMod.ANTI_WITHER, e -> e != this && e.isAlive()).isEmpty();
+            if (!other) sl.setWeatherParameters(6000, 0, false, false);
+        }
     }
 
     /** Nunca baja al suelo: si hay terreno a menos de 5 bloques debajo, sube. */
@@ -329,7 +413,7 @@ public class AntiWitherEntity extends Monster {
 
         @Override public boolean canUse() {
             LivingEntity t = getTarget();
-            return t != null && t.isAlive();
+            return introDone && t != null && t.isAlive();
         }
 
         @Override public void tick() {
@@ -421,10 +505,13 @@ public class AntiWitherEntity extends Monster {
     @Override public void startSeenByPlayer(ServerPlayer p) { super.startSeenByPlayer(p); bossEvent.addPlayer(p); }
     @Override public void stopSeenByPlayer(ServerPlayer p) { super.stopSeenByPlayer(p); bossEvent.removePlayer(p); }
 
-    @Override public void addAdditionalSaveData(CompoundTag tag) { super.addAdditionalSaveData(tag); tag.putInt("FieldsUsed", fieldsUsed); }
+    @Override public void addAdditionalSaveData(CompoundTag tag) { super.addAdditionalSaveData(tag); tag.putInt("FieldsUsed", fieldsUsed); tag.putBoolean("IntroDone", introDone); tag.putInt("SpawnTicks", spawnTicks); }
     @Override public void readAdditionalSaveData(CompoundTag tag) {
         super.readAdditionalSaveData(tag);
         fieldsUsed = tag.getInt("FieldsUsed");
+        introDone = !tag.contains("IntroDone") || tag.getBoolean("IntroDone");
+        spawnTicks = tag.getInt("SpawnTicks");
+        introStarted = spawnTicks > 0;
         if (hasCustomName()) bossEvent.setName(getDisplayName());
     }
 

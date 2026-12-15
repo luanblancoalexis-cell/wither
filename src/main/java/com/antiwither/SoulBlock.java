@@ -55,7 +55,6 @@ public class SoulBlock extends Block {
                 level.addFreshEntity(boss);
                 level.sendParticles(AntiWitherMod.VOID_SPARK, c.getX() + 0.5, c.getY(), c.getZ() + 0.5, 120, 1.5, 1.5, 1.5, 0.4);
                 level.sendParticles(AntiWitherMod.BLUE_FLAME, c.getX() + 0.5, c.getY(), c.getZ() + 0.5, 80, 1.5, 1.5, 1.5, 0.2);
-                level.playSound(null, c, SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 5.0F, 0.8F);
             }
             return true;
         }

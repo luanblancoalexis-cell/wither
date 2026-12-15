@@ -1,0 +1,523 @@
+package com.antiwither;
+
+import java.util.EnumSet;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.server.level.ServerBossEvent;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.world.BossEvent;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.AnimationState;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LightningBolt;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.control.FlyingMoveControl;
+import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
+import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomFlyingGoal;
+import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
+import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
+import net.minecraft.world.entity.ai.navigation.FlyingPathNavigation;
+import net.minecraft.world.entity.ai.navigation.PathNavigation;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+public class AntiWitherEntity extends Monster {
+    private static final EntityDataAccessor<Boolean> FIELD_ACTIVE =
+            SynchedEntityData.defineId(AntiWitherEntity.class, EntityDataSerializers.BOOLEAN);
+
+    private static final int MAX_FIELDS = 2;
+    private static final float FIELD_TRIGGER = 0.10F;
+    private static final float FIELD_END = 0.50F;
+    private static final float FIELD_HEAL = 0.4F;
+
+    public final AnimationState idleState = new AnimationState();
+    private final ServerBossEvent bossEvent = new ServerBossEvent(this.getDisplayName(),
+            BossEvent.BossBarColor.BLUE, BossEvent.BossBarOverlay.PROGRESS);
+
+    private int fieldsUsed = 0;
+    // cooldowns (ticks). Se multiplican por "aggr" segun la fase.
+    private int fireCd = 30, flameCd = 100, teleportCd = 120, meteorCd = 100, novaCd = 120;
+    private int flameTicks = 0, meteorTicks = 0, novaCharge = 0;
+    // animacion de aparicion
+    private static final int INTRO_TICKS = 140;
+    private boolean introDone = false, introStarted = false;
+    private int spawnTicks = 0;
+
+    public AntiWitherEntity(EntityType<? extends AntiWitherEntity> type, Level level) {
+        super(type, level);
+        this.moveControl = new FlyingMoveControl(this, 10, false);
+        this.setNoGravity(true);
+        this.xpReward = 500;
+        this.setHealth(this.getMaxHealth());
+    }
+
+    public static AttributeSupplier.Builder createAttributes() {
+        return Monster.createMonsterAttributes()
+                .add(Attributes.MAX_HEALTH, 400.0)          // 200 corazones
+                .add(Attributes.MOVEMENT_SPEED, 0.8)
+                .add(Attributes.FLYING_SPEED, 0.8)
+                .add(Attributes.FOLLOW_RANGE, 80.0)
+                .add(Attributes.ARMOR, 4.0)
+                .add(Attributes.KNOCKBACK_RESISTANCE, 1.0);
+    }
+
+    @Override
+    protected PathNavigation createNavigation(Level level) {
+        FlyingPathNavigation nav = new FlyingPathNavigation(this, level);
+        nav.setCanOpenDoors(false);
+        nav.setCanFloat(true);
+        nav.setCanPassDoors(true);
+        return nav;
+    }
+
+    @Override
+    protected void registerGoals() {
+        this.goalSelector.addGoal(1, new CombatGoal());
+        this.goalSelector.addGoal(5, new WaterAvoidingRandomFlyingGoal(this, 1.0) {
+            @Override public boolean canUse() { return introDone && super.canUse(); }
+        });
+        this.goalSelector.addGoal(6, new LookAtPlayerGoal(this, Player.class, 32.0F));
+        this.targetSelector.addGoal(1, new HurtByTargetGoal(this));
+        this.targetSelector.addGoal(2, new NearestAttackableTargetGoal<>(this, LivingEntity.class, 0, false, false, e -> !(e instanceof AntiWitherEntity)));
+    }
+
+    @Override
+    protected void defineSynchedData(SynchedEntityData.Builder builder) {
+        super.defineSynchedData(builder);
+        builder.define(FIELD_ACTIVE, false);
+    }
+
+    public boolean isFieldActive() { return this.entityData.get(FIELD_ACTIVE); }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (level().isClientSide()) idleState.startIfStopped(tickCount);
+    }
+
+    // Aura de particulas propias (cliente)
+    @Override
+    public void aiStep() {
+        super.aiStep();
+        if (!level().isClientSide) return;
+        boolean rage = getHealth() < getMaxHealth() * 0.5F;
+        for (int i = 0; i < (rage ? 3 : 1); i++) {
+            level().addParticle(AntiWitherMod.BLUE_FLAME,
+                    getX() + random.nextGaussian() * 0.9, getY() + 0.5 + random.nextDouble() * 3.0, getZ() + random.nextGaussian() * 0.9,
+                    0, 0.03, 0);
+        }
+        int orbs = rage ? 3 : 2;
+        double a = tickCount * 0.18;
+        for (int k = 0; k < orbs; k++) {
+            double aa = a + k * Math.PI * 2 / orbs;
+            level().addParticle(AntiWitherMod.ENERGY_ORB, getX() + Math.cos(aa) * 2.4,
+                    getY() + 1.5 + Math.sin(tickCount * 0.1) * 0.6, getZ() + Math.sin(aa) * 2.4, 0, 0, 0);
+        }
+    }
+
+    // ---------------- Campo de energia + barra ----------------
+    @Override
+    protected void customServerAiStep() {
+        super.customServerAiStep();
+        if (!introDone) { // durante la aparicion: sin ataques, invisible e invulnerable
+            tickIntro();
+            bossEvent.setProgress(1.0F);
+            return;
+        }
+        stormTick();
+        keepAltitude();
+        float frac = getHealth() / getMaxHealth();
+
+        if (!isFieldActive() && fieldsUsed < MAX_FIELDS && frac <= FIELD_TRIGGER) {
+            entityData.set(FIELD_ACTIVE, true);
+            fieldsUsed++;
+            flameTicks = 0; meteorTicks = 0; novaCharge = 0;
+            playSound(SoundEvents.BEACON_ACTIVATE, 5.0F, 0.5F);
+            fx(AntiWitherMod.ENERGY_ORB, getX(), getY() + 2, getZ(), 80, 2.0, 0.3);
+        }
+        if (isFieldActive()) {
+            heal(FIELD_HEAL);
+            if (tickCount % 2 == 0) { // orbes que viajan hacia el jefe
+                for (int i = 0; i < 8; i++) {
+                    Vec3 v = new Vec3(random.nextGaussian(), random.nextGaussian(), random.nextGaussian()).normalize();
+                    Vec3 p = position().add(0, 2, 0).add(v.scale(5.0));
+                    vel(AntiWitherMod.ENERGY_ORB, p, v.scale(-0.13));
+                }
+            }
+            if (tickCount % 20 == 0) {
+                playSound(SoundEvents.BEACON_AMBIENT, 4.0F, 1.5F);
+                fx(AntiWitherMod.VOID_SPARK, getX(), getY() + 2, getZ(), 25, 1.5, 0.2);
+            }
+            if (getHealth() >= getMaxHealth() * FIELD_END) {
+                entityData.set(FIELD_ACTIVE, false);
+                playSound(SoundEvents.BEACON_DEACTIVATE, 5.0F, 0.8F);
+                fx(AntiWitherMod.BLUE_FLAME, getX(), getY() + 2, getZ(), 60, 1.5, 0.25);
+            }
+        }
+        bossEvent.setProgress(getHealth() / getMaxHealth());
+    }
+
+    // ---------------- Aparicion + tormenta ----------------
+    private void tickIntro() {
+        ServerLevel sl = (ServerLevel) level();
+        if (!introStarted) {
+            introStarted = true;
+            spawnTicks = INTRO_TICKS;
+            setInvisible(true);
+            setInvulnerable(true);
+            playSound(SoundEvents.WITHER_AMBIENT, 5.0F, 0.5F);
+            startStorm(sl);
+        }
+        setTarget(null);
+        setDeltaMovement(Vec3.ZERO);
+        getNavigation().stop();
+
+        float prog = 1.0F - (float) spawnTicks / INTRO_TICKS;
+        Vec3 c = position().add(0, 2, 0);
+        int n = 3 + (int) (prog * 10);
+        for (int i = 0; i < n; i++) { // almas que llegan en espiral desde todas partes
+            Vec3 dir = new Vec3(random.nextGaussian(), random.nextGaussian() * 0.6, random.nextGaussian()).normalize();
+            Vec3 p = c.add(dir.scale(12 + random.nextDouble() * 6));
+            Vec3 v = dir.scale(-0.34).add(new Vec3(-dir.z, 0, dir.x).scale(0.1));
+            vel(AntiWitherMod.ENERGY_ORB, p, v);
+        }
+        fx(ParticleTypes.SOUL, c.x, c.y, c.z, 2, 2.5, 0.02);
+        if (spawnTicks % 20 == 0) playSound(SoundEvents.WARDEN_HEARTBEAT, 4.0F, 0.6F + prog * 0.8F);
+
+        if (--spawnTicks <= 0) { // las almas se juntan y aparece
+            introDone = true;
+            setInvisible(false);
+            setInvulnerable(false);
+            fx(AntiWitherMod.VOID_SPARK, c.x, c.y, c.z, 200, 1.5, 0.5);
+            fx(AntiWitherMod.BLUE_FLAME, c.x, c.y, c.z, 120, 1.5, 0.25);
+            lightning(sl, getX(), getY(), getZ());
+            playSound(SoundEvents.WITHER_SPAWN, 5.0F, 0.9F);
+        }
+    }
+
+    private void startStorm(ServerLevel sl) { sl.setWeatherParameters(0, 24000, true, true); }
+
+    /** Mantiene la tormenta mientras viva y lanza rayos decorativos cerca. */
+    private void stormTick() {
+        ServerLevel sl = (ServerLevel) level();
+        if (tickCount % 100 == 0 && !sl.isThundering()) startStorm(sl);
+        if (random.nextInt(160) == 0) {
+            double x = getX() + (random.nextDouble() - 0.5) * 48, z = getZ() + (random.nextDouble() - 0.5) * 48;
+            lightning(sl, x, sl.getHeight(Heightmap.Types.MOTION_BLOCKING, (int) x, (int) z), z);
+        }
+    }
+
+    private void lightning(ServerLevel sl, double x, double y, double z) {
+        LightningBolt bolt = EntityType.LIGHTNING_BOLT.create(sl);
+        if (bolt != null) {
+            bolt.moveTo(x, y, z);
+            bolt.setVisualOnly(true);
+            sl.addFreshEntity(bolt);
+        }
+    }
+
+    /** Al morir se despeja el cielo (si no queda otro Soul Charged Wither vivo). */
+    @Override
+    public void die(DamageSource src) {
+        super.die(src);
+        if (level() instanceof ServerLevel sl) {
+            boolean other = !sl.getEntities(AntiWitherMod.ANTI_WITHER, e -> e != this && e.isAlive()).isEmpty();
+            if (!other) sl.setWeatherParameters(6000, 0, false, false);
+        }
+    }
+
+    /** Nunca baja al suelo: si hay terreno a menos de 5 bloques debajo, sube. */
+    private void keepAltitude() {
+        Vec3 p = position();
+        BlockHitResult h = level().clip(new ClipContext(p, p.add(0, -8, 0), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this));
+        if (h.getType() == HitResult.Type.BLOCK && p.y - h.getLocation().y < 5.0) {
+            setDeltaMovement(getDeltaMovement().add(0, 0.1, 0));
+            hasImpulse = true;
+        }
+    }
+
+    @Override
+    public boolean hurt(DamageSource src, float amount) {
+        if (isFieldActive() && !src.is(DamageTypeTags.BYPASSES_INVULNERABILITY)) amount *= 0.4F;
+        boolean r = super.hurt(src, amount);
+        if (r && !level().isClientSide && teleportCd > 20 && getTarget() != null && random.nextInt(10) == 0) {
+            teleportAway(getTarget());
+            teleportCd = 80;
+        }
+        return r;
+    }
+
+    // ---------------- Utilidades de particulas ----------------
+    private void fx(ParticleOptions p, double x, double y, double z, int n, double spread, double speed) {
+        ((ServerLevel) level()).sendParticles(p, x, y, z, n, spread, spread, spread, speed);
+    }
+
+    /** Una particula con velocidad concreta (count 0 = el offset es la velocidad). */
+    private void vel(ParticleOptions p, Vec3 pos, Vec3 v) {
+        ((ServerLevel) level()).sendParticles(p, pos.x, pos.y, pos.z, 0, v.x, v.y, v.z, 1.0);
+    }
+
+    private Vec3 headPos(int side) {
+        double yaw = Math.toRadians(yBodyRot);
+        return new Vec3(getX() + Math.cos(yaw) * side * 1.3, getY() + 3.4, getZ() + Math.sin(yaw) * side * 1.3);
+    }
+
+    // ---------------- Ataques ----------------
+    private void shootFireballs(LivingEntity t, int count) {
+        for (int i = 0; i < count; i++) {
+            Vec3 from = headPos((i % 3) - 1);
+            Vec3 dir = new Vec3(t.getX() - from.x, t.getY(0.5) - from.y, t.getZ() - from.z).normalize()
+                    .yRot((float) ((i - (count - 1) / 2.0) * 0.16));
+            BlueFireballEntity f = new BlueFireballEntity(AntiWitherMod.BLUE_FIREBALL, level());
+            f.setOwner(this);
+            f.setHoming(t);
+            f.setPos(from.add(dir));
+            f.setDeltaMovement(dir.scale(1.3));
+            level().addFreshEntity(f);
+            fx(AntiWitherMod.BLUE_FLAME, from.x, from.y, from.z, 8, 0.2, 0.05);
+        }
+        level().playSound(null, getX(), getY(), getZ(), SoundEvents.WITHER_SHOOT, SoundSource.HOSTILE, 2.0F, 1.3F);
+    }
+
+    private void flameBreath(LivingEntity t) {
+        ServerLevel sl = (ServerLevel) level();
+        Vec3 o = new Vec3(getX(), getY() + 3.0, getZ());
+        float sweep = (float) Math.sin((60 - flameTicks) * 0.22) * 0.5F; // barrido lateral
+        Vec3 dir = t.getEyePosition().subtract(o).normalize().yRot(sweep);
+        Vec3 end = o.add(dir.scale(26));
+        BlockHitResult hit = level().clip(new ClipContext(o, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this));
+        Vec3 stop = hit.getLocation();
+        double len = stop.distanceTo(o);
+
+        for (double d = 1; d < len; d += 1.2) {
+            Vec3 p = o.add(dir.scale(d));
+            double spread = 0.15 + d * 0.03;
+            sl.sendParticles(AntiWitherMod.BLUE_FLAME, p.x, p.y, p.z, 2, spread, spread, spread, 0.02);
+        }
+        if (tickCount % 3 == 0) {
+            AABB box = new AABB(o, stop).inflate(2.5);
+            for (LivingEntity e : level().getEntitiesOfClass(LivingEntity.class, box,
+                    e -> e != this && e.isAlive() && !(e instanceof AntiWitherEntity))) {
+                Vec3 toE = e.getBoundingBox().getCenter().subtract(o);
+                double proj = toE.dot(dir);
+                if (proj < 0 || proj > len + 1) continue;
+                if (toE.subtract(dir.scale(proj)).length() < 2.2) {
+                    e.hurt(damageSources().mobAttack(this), 7.0F);
+                    e.igniteForSeconds(8);
+                }
+            }
+        }
+        if (tickCount % 5 == 0 && hit.getType() == HitResult.Type.BLOCK) {
+            BlockPos center = hit.getBlockPos().relative(hit.getDirection());
+            BlueFireballEntity.igniteArea(level(), center, 3);
+            fx(AntiWitherMod.BLUE_FLAME, stop.x, stop.y + 0.3, stop.z, 8, 0.5, 0.1);
+            fx(AntiWitherMod.VOID_SPARK, stop.x, stop.y + 0.3, stop.z, 4, 0.4, 0.15);
+        }
+        if (tickCount % 6 == 0) playSound(SoundEvents.BLAZE_SHOOT, 2.0F, 0.7F);
+    }
+
+    /** Lluvia de meteoros azules sobre el objetivo. */
+    private void spawnMeteor(LivingEntity t) {
+        double x = t.getX() + random.nextGaussian() * 5, z = t.getZ() + random.nextGaussian() * 5;
+        Vec3 base = new Vec3(x, t.getY() + 2, z);
+        BlockHitResult h = level().clip(new ClipContext(base, base.add(0, 22, 0), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this));
+        double y = h.getType() == HitResult.Type.MISS ? base.y + 22 : h.getLocation().y - 1.0;
+        if (y < base.y + 4) return;
+        BlueFireballEntity f = new BlueFireballEntity(AntiWitherMod.BLUE_FIREBALL, level());
+        f.setOwner(this);
+        f.setPos(x, y, z);
+        f.setDeltaMovement(0, -1.3, 0);
+        level().addFreshEntity(f);
+        fx(AntiWitherMod.VOID_SPARK, x, t.getY() + 0.2, z, 10, 0.7, 0.02); // marca donde va a caer
+    }
+
+    /** Onda expansiva: empuja y quema a todo lo cercano. */
+    private void nova() {
+        ServerLevel sl = (ServerLevel) level();
+        Vec3 c = position().add(0, 1.5, 0);
+        for (int ring = 0; ring < 3; ring++) {
+            ParticleOptions p = ring == 1 ? AntiWitherMod.BLUE_FLAME : AntiWitherMod.VOID_SPARK;
+            double sp = ring == 1 ? 1.0 : 1.6 - ring * 0.15;
+            for (int i = 0; i < 48; i++) {
+                double a = i * Math.PI * 2 / 48;
+                sl.sendParticles(p, c.x, c.y - ring * 0.6, c.z, 0, Math.cos(a) * sp, 0.03, Math.sin(a) * sp, 1.0);
+            }
+        }
+        fx(AntiWitherMod.ENERGY_ORB, c.x, c.y, c.z, 60, 1.0, 0.4);
+        level().playSound(null, getX(), getY(), getZ(), SoundEvents.WARDEN_SONIC_BOOM, SoundSource.HOSTILE, 4.0F, 0.8F);
+        level().playSound(null, getX(), getY(), getZ(), SoundEvents.GENERIC_EXPLODE.value(), SoundSource.HOSTILE, 3.0F, 0.7F);
+        for (LivingEntity e : level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(12),
+                e -> e != this && e.isAlive() && !(e instanceof AntiWitherEntity))) {
+            if (e.distanceTo(this) > 12) continue;
+            e.hurt(damageSources().mobAttack(this), 9.0F);
+            e.igniteForSeconds(4);
+            Vec3 away = e.position().subtract(position()).multiply(1, 0, 1);
+            away = away.lengthSqr() < 0.01 ? new Vec3(1, 0, 0) : away.normalize();
+            e.push(away.x * 1.8, 0.7, away.z * 1.8);
+            e.hurtMarked = true;
+        }
+    }
+
+    private void teleportAway(LivingEntity t) {
+        for (int i = 0; i < 20; i++) {
+            double ang = random.nextDouble() * Math.PI * 2;
+            double dist = 14 + random.nextDouble() * 12;
+            double x = t.getX() + Math.cos(ang) * dist;
+            double z = t.getZ() + Math.sin(ang) * dist;
+            double y = t.getY() + 4 + random.nextDouble() * 8;
+            AABB box = getBoundingBox().move(x - getX(), y - getY(), z - getZ());
+            if (level().noCollision(this, box)) {
+                Vec3 from = position().add(0, 2, 0), to = new Vec3(x, y + 2, z);
+                fx(AntiWitherMod.VOID_SPARK, from.x, from.y, from.z, 60, 1.0, 0.3);
+                for (int k = 0; k <= 20; k++) { // estela entre origen y destino
+                    Vec3 p = from.lerp(to, k / 20.0);
+                    fx(AntiWitherMod.BLUE_FLAME, p.x, p.y, p.z, 2, 0.15, 0.01);
+                }
+                level().playSound(null, getX(), getY(), getZ(), SoundEvents.ENDERMAN_TELEPORT, SoundSource.HOSTILE, 3.0F, 0.6F);
+                moveTo(x, y, z);
+                getNavigation().stop();
+                fx(AntiWitherMod.VOID_SPARK, to.x, to.y, to.z, 60, 1.0, 0.3);
+                level().playSound(null, x, y, z, SoundEvents.ENDERMAN_TELEPORT, SoundSource.HOSTILE, 3.0F, 0.6F);
+                fireCd = 0; // al aparecer dispara de inmediato
+                return;
+            }
+        }
+    }
+
+    private class CombatGoal extends Goal {
+        CombatGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
+
+        @Override public boolean canUse() {
+            LivingEntity t = getTarget();
+            return introDone && t != null && t.isAlive();
+        }
+
+        @Override public void tick() {
+            LivingEntity t = getTarget();
+            if (t == null) return;
+            getLookControl().setLookAt(t, 30.0F, 30.0F);
+
+            float hp = getHealth() / getMaxHealth();
+            double aggr = hp < 0.25F ? 0.5 : hp < 0.5F ? 0.7 : 1.0; // cuanto menos vida, mas rapido ataca
+            double dist = distanceTo(t);
+
+            // Movimiento agresivo: se pega al objetivo y lo rodea rapido
+            double radius = dist > 30 ? 4 : 9;
+            double a = tickCount * 0.04 * (hp < 0.5F ? 1.6 : 1.0);
+            getMoveControl().setWantedPosition(t.getX() + Math.cos(a) * radius,
+                    t.getY() + 7 + Math.sin(tickCount * 0.07) * 2.0, t.getZ() + Math.sin(a) * radius,
+                    dist > 30 ? 2.0 : 1.5);
+
+            if (isFieldActive()) return; // mientras se cura no ataca
+
+            if (novaCharge > 0) { // carga la onda expansiva (se queda quieto, particulas convergen)
+                novaCharge--;
+                for (int i = 0; i < 6; i++) {
+                    Vec3 v = new Vec3(random.nextGaussian(), random.nextGaussian(), random.nextGaussian()).normalize();
+                    vel(AntiWitherMod.ENERGY_ORB, position().add(0, 2, 0).add(v.scale(6)), v.scale(-0.25));
+                }
+                if (novaCharge == 0) nova();
+                return;
+            }
+            if (flameTicks > 0) { flameBreath(t); flameTicks--; return; }
+
+            if (meteorTicks > 0) {
+                meteorTicks--;
+                if (meteorTicks % 3 == 0) spawnMeteor(t);
+            }
+
+            // aviso visual antes de disparar
+            if (fireCd <= 5) {
+                for (int s = -1; s <= 1; s++) {
+                    Vec3 h = headPos(s);
+                    fx(AntiWitherMod.ENERGY_ORB, h.x, h.y, h.z, 1, 0.35, 0.01);
+                }
+            }
+            if (--fireCd <= 0 && (hasLineOfSight(t) || random.nextInt(4) == 0)) {
+                int count = hp < 0.25F ? 5 : hp < 0.5F ? 3 : hp < 0.75F ? 2 : 1;
+                shootFireballs(t, count);
+                fireCd = (int) (14 * aggr) + random.nextInt(4);
+            }
+            if (--flameCd <= 0 && dist < 30) {
+                flameTicks = 60;
+                flameCd = (int) (130 * aggr);
+                playSound(SoundEvents.BLAZE_SHOOT, 3.0F, 0.5F);
+            }
+            if (--meteorCd <= 0 && hp < 0.75F) {
+                meteorTicks = 36;
+                meteorCd = (int) (260 * aggr);
+                playSound(SoundEvents.WITHER_AMBIENT, 4.0F, 0.6F);
+            }
+            if (--novaCd <= 0 && dist < 14) {
+                novaCharge = 25;
+                novaCd = (int) (200 * aggr);
+                playSound(SoundEvents.WARDEN_SONIC_CHARGE, 4.0F, 0.9F);
+            }
+            if (--teleportCd <= 0) {
+                teleportAway(t);
+                teleportCd = (int) (130 * aggr) + random.nextInt(60);
+            }
+        }
+    }
+
+    // ---------------- Muerte y varios ----------------
+    @Override
+    protected void tickDeath() {
+        if (!level().isClientSide && deathTime % 2 == 0) {
+            fx(AntiWitherMod.BLUE_FLAME, getX(), getY() + 2, getZ(), 30, 1.5, 0.15);
+            fx(AntiWitherMod.VOID_SPARK, getX(), getY() + 2, getZ(), 15, 1.0, 0.4);
+            if (deathTime % 6 == 0) playSound(SoundEvents.GENERIC_EXPLODE.value(), 3.0F, 0.8F);
+        }
+        super.tickDeath();
+    }
+
+    @Override
+    protected void dropCustomDeathLoot(ServerLevel level, DamageSource source, boolean recentlyHit) {
+        super.dropCustomDeathLoot(level, source, recentlyHit);
+        spawnAtLocation(new ItemStack(AntiWitherMod.SOUL_NETHER_STAR));
+    }
+
+    @Override public void setCustomName(Component name) { super.setCustomName(name); bossEvent.setName(getDisplayName()); }
+    @Override public void startSeenByPlayer(ServerPlayer p) { super.startSeenByPlayer(p); bossEvent.addPlayer(p); }
+    @Override public void stopSeenByPlayer(ServerPlayer p) { super.stopSeenByPlayer(p); bossEvent.removePlayer(p); }
+
+    @Override public void addAdditionalSaveData(CompoundTag tag) { super.addAdditionalSaveData(tag); tag.putInt("FieldsUsed", fieldsUsed); tag.putBoolean("IntroDone", introDone); tag.putInt("SpawnTicks", spawnTicks); }
+    @Override public void readAdditionalSaveData(CompoundTag tag) {
+        super.readAdditionalSaveData(tag);
+        fieldsUsed = tag.getInt("FieldsUsed");
+        introDone = !tag.contains("IntroDone") || tag.getBoolean("IntroDone");
+        spawnTicks = tag.getInt("SpawnTicks");
+        introStarted = spawnTicks > 0;
+        if (hasCustomName()) bossEvent.setName(getDisplayName());
+    }
+
+    @Override public boolean removeWhenFarAway(double d) { return false; }
+    @Override public boolean causeFallDamage(float f, float g, DamageSource s) { return false; }
+    @Override protected SoundEvent getAmbientSound() { return SoundEvents.WITHER_AMBIENT; }
+    @Override protected SoundEvent getHurtSound(DamageSource s) { return SoundEvents.WITHER_HURT; }
+    @Override protected SoundEvent getDeathSound() { return SoundEvents.WITHER_DEATH; }
+}
