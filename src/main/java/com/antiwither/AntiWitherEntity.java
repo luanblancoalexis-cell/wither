@@ -178,6 +178,7 @@ public class AntiWitherEntity extends Monster {
                 playSound(SoundEvents.BEACON_AMBIENT, 4.0F, 1.5F);
                 fx(AntiWitherMod.VOID_SPARK, getX(), getY() + 2, getZ(), 25, 1.5, 0.2);
             }
+            if (tickCount % 30 == 0) fieldLightning(); // rayos a los mas cercanos
             if (getHealth() >= getMaxHealth() * FIELD_END) {
                 entityData.set(FIELD_ACTIVE, false);
                 playSound(SoundEvents.BEACON_DEACTIVATE, 5.0F, 0.8F);
@@ -230,6 +231,27 @@ public class AntiWitherEntity extends Monster {
             bolt.moveTo(x, y, z);
             bolt.setVisualOnly(true);
             sl.addFreshEntity(bolt);
+        }
+    }
+
+    /** Durante el campo de energia: lanza rayos a los (hasta 3) seres mas cercanos. */
+    private void fieldLightning() {
+        ServerLevel sl = (ServerLevel) level();
+        java.util.List<LivingEntity> targets = new java.util.ArrayList<>(level().getEntitiesOfClass(LivingEntity.class,
+                getBoundingBox().inflate(24), e -> e != this && e.isAlive() && e.attackable() && !(e instanceof AntiWitherEntity)
+                        && !(e instanceof Player p && (p.isCreative() || p.isSpectator()))));
+        targets.sort(java.util.Comparator.comparingDouble(e -> e.distanceToSqr(this)));
+        for (int i = 0; i < Math.min(3, targets.size()); i++) {
+            LivingEntity t = targets.get(i);
+            Vec3 from = position().add(0, 3, 0), to = t.position().add(0, t.getBbHeight() * 0.5, 0);
+            double len = from.distanceTo(to);
+            for (double d = 0; d < len; d += 0.8) { // rayo de energia hasta el objetivo
+                Vec3 p = from.lerp(to, d / len);
+                fx(AntiWitherMod.VOID_SPARK, p.x, p.y, p.z, 1, 0.12, 0.02);
+            }
+            lightning(sl, t.getX(), t.getY(), t.getZ());
+            t.hurt(damageSources().lightningBolt(), dmg(t, 10.0F));
+            t.igniteForSeconds(t instanceof Player ? 2 : 4);
         }
     }
 
