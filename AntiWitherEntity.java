@@ -52,6 +52,9 @@ import net.minecraft.world.phys.Vec3;
 public class AntiWitherEntity extends Monster {
     private static final EntityDataAccessor<Boolean> FIELD_ACTIVE =
             SynchedEntityData.defineId(AntiWitherEntity.class, EntityDataSerializers.BOOLEAN);
+    /** true mientras dura la animacion de aparicion: el jefe no se ve ni muestra efectos. Empieza en true. */
+    private static final EntityDataAccessor<Boolean> INTRO_ACTIVE =
+            SynchedEntityData.defineId(AntiWitherEntity.class, EntityDataSerializers.BOOLEAN);
 
     /** Multiplicador de dano SOLO contra jugadores (los demas mobs reciben el dano completo). */
     public static final float PLAYER_DAMAGE_MULT = 0.5F;
@@ -67,7 +70,7 @@ public class AntiWitherEntity extends Monster {
     private int fieldsUsed = 0;
     // cooldowns (ticks). Se multiplican por "aggr" segun la fase.
     private int fireCd = 30, flameCd = 100, teleportCd = 120, meteorCd = 100, novaCd = 120;
-    private int flameTicks = 0, meteorTicks = 0, novaCharge = 0;
+    private int flameTicks = 0, meteorTicks = 0, novaCharge = 0, sideCd = 30;
     // animacion de aparicion
     private static final int INTRO_TICKS = 170;
     private boolean introDone = false, introStarted = false;
@@ -85,6 +88,7 @@ public class AntiWitherEntity extends Monster {
         this.setNoGravity(true);
         this.xpReward = 500;
         this.setHealth(this.getMaxHealth());
+        this.bossEvent.setVisible(false); // la barra solo aparece cuando termina la animacion
     }
 
     public static AttributeSupplier.Builder createAttributes() {
@@ -121,7 +125,10 @@ public class AntiWitherEntity extends Monster {
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         super.defineSynchedData(builder);
         builder.define(FIELD_ACTIVE, false);
+        builder.define(INTRO_ACTIVE, true);
     }
+
+    public boolean isIntroActive() { return this.entityData.get(INTRO_ACTIVE); }
 
     public boolean isFieldActive() { return this.entityData.get(FIELD_ACTIVE); }
 
@@ -135,7 +142,7 @@ public class AntiWitherEntity extends Monster {
     @Override
     public void aiStep() {
         super.aiStep();
-        if (!level().isClientSide) return;
+        if (!level().isClientSide || isIntroActive()) return; // sin aura mientras se invoca
         boolean rage = getHealth() < getMaxHealth() * 0.5F;
         for (int i = 0; i < (rage ? 3 : 1); i++) {
             level().addParticle(AntiWitherMod.BLUE_FLAME,
@@ -243,6 +250,7 @@ public class AntiWitherEntity extends Monster {
             if (spawnTicks % 20 == 0) playSound(SoundEvents.WARDEN_HEARTBEAT, 4.0F, 0.6F + prog * 0.8F);
         }
 
+        if (spawnTicks == 4) lightning(sl, getX(), getY(), getZ()); // cae el rayo y despues aparece el jefe
         if (--spawnTicks <= 0) { // el wither normal se transforma en el Soul Charged Wither
             introDone = true;
             setInvisible(false);
@@ -251,7 +259,7 @@ public class AntiWitherEntity extends Monster {
             if (introWither != null) { introWither.discard(); introWither = null; }
             fx(AntiWitherMod.VOID_SPARK, c.x, c.y, c.z, 200, 1.5, 0.5);
             fx(AntiWitherMod.BLUE_FLAME, c.x, c.y, c.z, 120, 1.5, 0.25);
-            lightning(sl, getX(), getY(), getZ());
+            entityData.set(INTRO_ACTIVE, false);
             playSound(SoundEvents.ENDER_DRAGON_GROWL, 5.0F, 0.7F);
         }
     }
@@ -385,6 +393,26 @@ public class AntiWitherEntity extends Monster {
         level().playSound(null, getX(), getY(), getZ(), SoundEvents.WITHER_SHOOT, SoundSource.HOSTILE, 2.0F, 1.3F);
     }
 
+    /** Como el wither normal: las dos cabezas laterales disparan cada una a un objetivo cercano al azar. */
+    private void shootSideHeads() {
+        java.util.List<LivingEntity> ts = level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(28),
+                e -> e != this && e.isAlive() && e.attackable() && !(e instanceof AntiWitherEntity)
+                        && !(e instanceof Player p && (p.isCreative() || p.isSpectator())));
+        if (ts.isEmpty()) return;
+        for (int side = -1; side <= 1; side += 2) {
+            LivingEntity t = ts.get(random.nextInt(ts.size()));
+            Vec3 from = headPos(side);
+            Vec3 dir = new Vec3(t.getX() - from.x, t.getY(0.5) - from.y, t.getZ() - from.z).normalize();
+            BlueFireballEntity f = new BlueFireballEntity(AntiWitherMod.BLUE_FIREBALL, level());
+            f.setOwner(this);
+            f.setHoming(t);
+            f.setPos(from.add(dir));
+            f.setDeltaMovement(dir.scale(t instanceof Player ? 0.9 : 1.3));
+            level().addFreshEntity(f);
+        }
+        level().playSound(null, getX(), getY(), getZ(), SoundEvents.WITHER_SHOOT, SoundSource.HOSTILE, 1.5F, 1.1F);
+    }
+
     private void flameBreath(LivingEntity t) {
         ServerLevel sl = (ServerLevel) level();
         Vec3 o = new Vec3(getX(), getY() + 3.0, getZ());
@@ -508,7 +536,7 @@ public class AntiWitherEntity extends Monster {
             double aggr = hp < 0.25F ? 0.5 : hp < 0.5F ? 0.7 : 1.0; // cuanto menos vida, mas rapido ataca
             double dist = distanceTo(t);
             boolean vsPlayer = t instanceof Player;
-            double slow = vsPlayer ? 1.8 : 1.0; // ataca menos seguido a jugadores
+            double slow = vsPlayer ? 1.3 : 1.0; // ataca menos seguido a jugadores
 
             // Movimiento agresivo: se pega al objetivo y lo rodea rapido
             double radius = dist > 30 ? 4 : (vsPlayer ? 6 : 9);
@@ -526,9 +554,8 @@ public class AntiWitherEntity extends Monster {
                     vel(AntiWitherMod.ENERGY_ORB, position().add(0, 2, 0).add(v.scale(6)), v.scale(-0.25));
                 }
                 if (novaCharge == 0) nova();
-                return;
             }
-            if (flameTicks > 0) { flameBreath(t); flameTicks--; return; }
+            if (flameTicks > 0) { flameBreath(t); flameTicks--; }
 
             if (meteorTicks > 0) {
                 meteorTicks--;
@@ -543,10 +570,14 @@ public class AntiWitherEntity extends Monster {
                 }
             }
             if (--fireCd <= 0 && (hasLineOfSight(t) || random.nextInt(4) == 0)) {
-                int count = hp < 0.25F ? 5 : hp < 0.5F ? 3 : hp < 0.75F ? 2 : 1;
-                if (vsPlayer) count = Math.min(count, 3);
+                int count = hp < 0.25F ? 3 : hp < 0.5F ? 2 : 1; // salvas mas chicas pero mucho mas seguidas
+                if (vsPlayer) count = Math.min(count, 2);
                 shootFireballs(t, count);
-                fireCd = (int) (14 * aggr * slow) + random.nextInt(4);
+                fireCd = (int) (8 * aggr * slow) + random.nextInt(3);
+            }
+            if (--sideCd <= 0) { // las cabezas laterales disparan a otros objetivos
+                shootSideHeads();
+                sideCd = (int) (22 * aggr * slow);
             }
             if (--flameCd <= 0 && dist < 30) {
                 flameTicks = 60;
@@ -649,6 +680,8 @@ public class AntiWitherEntity extends Monster {
             setInvisible(false);
             setInvulnerable(false);
         }
+        entityData.set(INTRO_ACTIVE, !introDone);
+        bossEvent.setVisible(introDone);
         if (hasCustomName()) bossEvent.setName(getDisplayName());
     }
 
