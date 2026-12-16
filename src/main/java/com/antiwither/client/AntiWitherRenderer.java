@@ -8,6 +8,7 @@ import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.LightTexture;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.MobRenderer;
 import net.minecraft.client.renderer.entity.RenderLayerParent;
@@ -43,6 +44,12 @@ public class AntiWitherRenderer extends MobRenderer<AntiWitherEntity, AntiWither
 
     @Override
     public ResourceLocation getTextureLocation(AntiWitherEntity e) { return TEXTURE; }
+
+    /** No se dibuja nada del jefe hasta que cae el rayo de la aparicion. */
+    @Override
+    public boolean shouldRender(AntiWitherEntity e, Frustum frustum, double x, double y, double z) {
+        return !e.isIntroActive() && super.shouldRender(e, frustum, x, y, z);
+    }
 
     /** Brillo azul pulsante sobre el modelo cuando esta furioso (<50% vida) o en campo de energia. */
     static class GlowLayer extends RenderLayer<AntiWitherEntity, AntiWitherModel> {

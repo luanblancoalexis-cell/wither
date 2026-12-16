@@ -52,6 +52,9 @@ import net.minecraft.world.phys.Vec3;
 public class AntiWitherEntity extends Monster {
     private static final EntityDataAccessor<Boolean> FIELD_ACTIVE =
             SynchedEntityData.defineId(AntiWitherEntity.class, EntityDataSerializers.BOOLEAN);
+    /** true mientras dura la animacion de aparicion: el jefe no se ve ni muestra efectos. Empieza en true. */
+    private static final EntityDataAccessor<Boolean> INTRO_ACTIVE =
+            SynchedEntityData.defineId(AntiWitherEntity.class, EntityDataSerializers.BOOLEAN);
 
     /** Multiplicador de dano SOLO contra jugadores (los demas mobs reciben el dano completo). */
     public static final float PLAYER_DAMAGE_MULT = 0.5F;
@@ -85,6 +88,7 @@ public class AntiWitherEntity extends Monster {
         this.setNoGravity(true);
         this.xpReward = 500;
         this.setHealth(this.getMaxHealth());
+        this.bossEvent.setVisible(false); // la barra solo aparece cuando termina la animacion
     }
 
     public static AttributeSupplier.Builder createAttributes() {
@@ -121,7 +125,10 @@ public class AntiWitherEntity extends Monster {
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         super.defineSynchedData(builder);
         builder.define(FIELD_ACTIVE, false);
+        builder.define(INTRO_ACTIVE, true);
     }
+
+    public boolean isIntroActive() { return this.entityData.get(INTRO_ACTIVE); }
 
     public boolean isFieldActive() { return this.entityData.get(FIELD_ACTIVE); }
 
@@ -135,7 +142,7 @@ public class AntiWitherEntity extends Monster {
     @Override
     public void aiStep() {
         super.aiStep();
-        if (!level().isClientSide) return;
+        if (!level().isClientSide || isIntroActive()) return; // sin aura mientras se invoca
         boolean rage = getHealth() < getMaxHealth() * 0.5F;
         for (int i = 0; i < (rage ? 3 : 1); i++) {
             level().addParticle(AntiWitherMod.BLUE_FLAME,
@@ -243,6 +250,7 @@ public class AntiWitherEntity extends Monster {
             if (spawnTicks % 20 == 0) playSound(SoundEvents.WARDEN_HEARTBEAT, 4.0F, 0.6F + prog * 0.8F);
         }
 
+        if (spawnTicks == 4) lightning(sl, getX(), getY(), getZ()); // cae el rayo y despues aparece el jefe
         if (--spawnTicks <= 0) { // el wither normal se transforma en el Soul Charged Wither
             introDone = true;
             setInvisible(false);
@@ -251,7 +259,7 @@ public class AntiWitherEntity extends Monster {
             if (introWither != null) { introWither.discard(); introWither = null; }
             fx(AntiWitherMod.VOID_SPARK, c.x, c.y, c.z, 200, 1.5, 0.5);
             fx(AntiWitherMod.BLUE_FLAME, c.x, c.y, c.z, 120, 1.5, 0.25);
-            lightning(sl, getX(), getY(), getZ());
+            entityData.set(INTRO_ACTIVE, false);
             playSound(SoundEvents.ENDER_DRAGON_GROWL, 5.0F, 0.7F);
         }
     }
@@ -649,6 +657,8 @@ public class AntiWitherEntity extends Monster {
             setInvisible(false);
             setInvulnerable(false);
         }
+        entityData.set(INTRO_ACTIVE, !introDone);
+        bossEvent.setVisible(introDone);
         if (hasCustomName()) bossEvent.setName(getDisplayName());
     }
 
