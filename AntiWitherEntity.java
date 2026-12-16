@@ -156,6 +156,7 @@ public class AntiWitherEntity extends Monster {
         }
         keepAltitude();
         if (tickCount % 5 == 0) breakContactBlocks();
+        if (tickCount % 10 == 0) provokeMobs();
         float frac = getHealth() / getMaxHealth();
 
         if (!isFieldActive() && fieldsUsed < MAX_FIELDS && frac <= FIELD_TRIGGER) {
@@ -252,6 +253,19 @@ public class AntiWitherEntity extends Monster {
             lightning(sl, t.getX(), t.getY(), t.getZ());
             t.hurt(damageSources().lightningBolt(), dmg(t, 10.0F));
             t.igniteForSeconds(t instanceof Player ? 2 : 4);
+        }
+    }
+
+    /** Los mobs cercanos reaccionan: los que pueden pelear lo atacan, los que no huyen de el. */
+    private void provokeMobs() {
+        for (net.minecraft.world.entity.Mob m : level().getEntitiesOfClass(net.minecraft.world.entity.Mob.class,
+                getBoundingBox().inflate(32), e -> e != this && e.isAlive() && !(e instanceof AntiWitherEntity))) {
+            if (m.getAttribute(Attributes.ATTACK_DAMAGE) != null) {
+                if (m.getTarget() != this) m.setTarget(this); // se defienden
+            } else if (m instanceof net.minecraft.world.entity.PathfinderMob pm) {
+                Vec3 v = net.minecraft.world.entity.ai.util.DefaultRandomPos.getPosAway(pm, 16, 7, position());
+                if (v != null) pm.getNavigation().moveTo(v.x, v.y, v.z, 1.4); // huyen
+            }
         }
     }
 
