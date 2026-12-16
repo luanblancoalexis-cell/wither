@@ -31,6 +31,12 @@ public class AntiWitherRenderer extends MobRenderer<AntiWitherEntity, AntiWither
     @Override
     protected void scale(AntiWitherEntity e, PoseStack ps, float partialTick) {
         float s = 2.0F;
+        if (e.deathAnim > 0) {
+            float t = e.deathAnim + partialTick, k = Math.min(1.0F, t / AntiWitherEntity.DEATH_TICKS);
+            float amp = 0.02F + 0.12F * k;
+            ps.translate(Mth.sin(t * 2.7F) * amp, Mth.sin(t * 3.9F) * amp * 0.5F, Mth.cos(t * 3.1F) * amp); // tiembla cada vez mas
+            s *= 1.0F - 0.75F * k * k; // se desintegra (encoge)
+        }
         if (e.getHealth() < e.getMaxHealth() * 0.5F) s += 0.08F * Mth.sin((e.tickCount + partialTick) * 0.4F); // late en furia
         ps.scale(s, s, s);
     }

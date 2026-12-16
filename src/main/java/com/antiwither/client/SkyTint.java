@@ -21,7 +21,8 @@ public final class SkyTint {
         } else {
             tint = 0.0F;
         }
-        tint += (target - tint) * 0.03F; // transicion suave
+        // sube lento (~12 s) al invocarlo y baja mas rapido (~5 s) cuando muere
+        tint = target > tint ? Math.min(target, tint + 0.004F) : Math.max(target, tint - 0.01F);
     }
 
     public static Vec3 sky(Vec3 c) {

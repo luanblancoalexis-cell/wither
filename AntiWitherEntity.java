@@ -69,9 +69,15 @@ public class AntiWitherEntity extends Monster {
     private int fireCd = 30, flameCd = 100, teleportCd = 120, meteorCd = 100, novaCd = 120;
     private int flameTicks = 0, meteorTicks = 0, novaCharge = 0;
     // animacion de aparicion
-    private static final int INTRO_TICKS = 140;
+    private static final int INTRO_TICKS = 170;
     private boolean introDone = false, introStarted = false;
     private int spawnTicks = 0;
+    private boolean cleanIntro = false;
+    // animacion de muerte
+    public static final int DEATH_TICKS = 120;
+    public int deathAnim = 0;
+    private boolean exploded = false;
+    private net.minecraft.world.entity.boss.wither.WitherBoss introWither; // wither normal que se ve durante la animacion
 
     public AntiWitherEntity(EntityType<? extends AntiWitherEntity> type, Level level) {
         super(type, level);
@@ -149,6 +155,11 @@ public class AntiWitherEntity extends Monster {
     @Override
     protected void customServerAiStep() {
         super.customServerAiStep();
+        if (cleanIntro) { // borra el wither normal que quedo de una animacion interrumpida
+            cleanIntro = false;
+            for (net.minecraft.world.entity.boss.wither.WitherBoss w : level().getEntitiesOfClass(net.minecraft.world.entity.boss.wither.WitherBoss.class,
+                    getBoundingBox().inflate(8), w -> w.getTags().contains("antiwither_intro"))) w.discard();
+        }
         if (!introDone) { // durante la aparicion: sin ataques, invisible e invulnerable
             tickIntro();
             bossEvent.setProgress(1.0F);
@@ -197,32 +208,51 @@ public class AntiWitherEntity extends Monster {
             spawnTicks = INTRO_TICKS;
             setInvisible(true);
             setInvulnerable(true);
-            playSound(SoundEvents.WITHER_AMBIENT, 5.0F, 0.5F);
+            bossEvent.setVisible(false); // durante la animacion se ve el wither normal, no nuestra barra
+            net.minecraft.world.entity.boss.wither.WitherBoss w = EntityType.WITHER.create(sl);
+            if (w != null) { // primero aparece un wither normal (solo decorativo)
+                w.moveTo(getX(), getY(), getZ(), 0.0F, 0.0F);
+                w.setNoAi(true);
+                w.setInvulnerable(true);
+                w.setNoGravity(true);
+                w.setSilent(true);
+                w.setPersistenceRequired();
+                w.addTag("antiwither_intro");
+                sl.addFreshEntity(w);
+                introWither = w;
+            }
+            level().playSound(null, getX(), getY(), getZ(), SoundEvents.WITHER_SPAWN, SoundSource.HOSTILE, 3.0F, 1.0F);
         }
         setTarget(null);
         setDeltaMovement(Vec3.ZERO);
         getNavigation().stop();
 
-        float prog = 1.0F - (float) spawnTicks / INTRO_TICKS;
+        int elapsed = INTRO_TICKS - spawnTicks;
         Vec3 c = position().add(0, 2, 0);
-        int n = 3 + (int) (prog * 10);
-        for (int i = 0; i < n; i++) { // almas que llegan en espiral desde todas partes
-            Vec3 dir = new Vec3(random.nextGaussian(), random.nextGaussian() * 0.6, random.nextGaussian()).normalize();
-            Vec3 p = c.add(dir.scale(12 + random.nextDouble() * 6));
-            Vec3 v = dir.scale(-0.34).add(new Vec3(-dir.z, 0, dir.x).scale(0.1));
-            vel(AntiWitherMod.ENERGY_ORB, p, v);
+        if (elapsed >= 30) { // despues de un momento llegan las almas y se adhieren al wither
+            float prog = (float) (elapsed - 30) / (INTRO_TICKS - 30);
+            int n = 3 + (int) (prog * 10);
+            for (int i = 0; i < n; i++) { // almas en espiral hacia el wither
+                Vec3 dir = new Vec3(random.nextGaussian(), random.nextGaussian() * 0.6, random.nextGaussian()).normalize();
+                Vec3 p = c.add(dir.scale(12 + random.nextDouble() * 6));
+                Vec3 v = dir.scale(-0.34).add(new Vec3(-dir.z, 0, dir.x).scale(0.1));
+                vel(AntiWitherMod.ENERGY_ORB, p, v);
+            }
+            fx(ParticleTypes.SOUL, c.x, c.y, c.z, 2, 2.5, 0.02);
+            if (elapsed >= INTRO_TICKS - 80) fx(AntiWitherMod.ENERGY_ORB, c.x, c.y, c.z, 4, 0.7, 0.01); // se quedan pegadas
+            if (spawnTicks % 20 == 0) playSound(SoundEvents.WARDEN_HEARTBEAT, 4.0F, 0.6F + prog * 0.8F);
         }
-        fx(ParticleTypes.SOUL, c.x, c.y, c.z, 2, 2.5, 0.02);
-        if (spawnTicks % 20 == 0) playSound(SoundEvents.WARDEN_HEARTBEAT, 4.0F, 0.6F + prog * 0.8F);
 
-        if (--spawnTicks <= 0) { // las almas se juntan y aparece
+        if (--spawnTicks <= 0) { // el wither normal se transforma en el Soul Charged Wither
             introDone = true;
             setInvisible(false);
             setInvulnerable(false);
+            bossEvent.setVisible(true);
+            if (introWither != null) { introWither.discard(); introWither = null; }
             fx(AntiWitherMod.VOID_SPARK, c.x, c.y, c.z, 200, 1.5, 0.5);
             fx(AntiWitherMod.BLUE_FLAME, c.x, c.y, c.z, 120, 1.5, 0.25);
             lightning(sl, getX(), getY(), getZ());
-            playSound(SoundEvents.WITHER_SPAWN, 5.0F, 0.9F);
+            playSound(SoundEvents.ENDER_DRAGON_GROWL, 5.0F, 0.7F);
         }
     }
 
@@ -541,14 +571,58 @@ public class AntiWitherEntity extends Monster {
     }
 
     // ---------------- Muerte y varios ----------------
+    /** Muerte: tiembla, las almas salen de su cuerpo, se desintegra poco a poco y explota al final. */
     @Override
     protected void tickDeath() {
-        if (!level().isClientSide && deathTime % 2 == 0) {
-            fx(AntiWitherMod.BLUE_FLAME, getX(), getY() + 2, getZ(), 30, 1.5, 0.15);
-            fx(AntiWitherMod.VOID_SPARK, getX(), getY() + 2, getZ(), 15, 1.0, 0.4);
-            if (deathTime % 6 == 0) playSound(SoundEvents.GENERIC_EXPLODE.value(), 3.0F, 0.8F);
+        deathAnim++;
+        setDeltaMovement(Vec3.ZERO);
+        if (!level().isClientSide) {
+            float prog = Math.min(1.0F, (float) deathAnim / DEATH_TICKS);
+            Vec3 c = position().add(0, 1.8, 0);
+            if (deathAnim == 1) bossEvent.setProgress(0.0F);
+            int n = 2 + (int) (prog * 8);
+            for (int i = 0; i < n; i++) { // las almas salen disparadas del cuerpo
+                Vec3 dir = new Vec3(random.nextGaussian(), random.nextGaussian() * 0.7, random.nextGaussian()).normalize();
+                vel(AntiWitherMod.ENERGY_ORB, c.add(dir.scale(0.8)), dir.scale(0.12 + prog * 0.3));
+            }
+            fx(ParticleTypes.SOUL, c.x, c.y, c.z, 2, 1.0, 0.04);
+            fx(AntiWitherMod.BLUE_FLAME, c.x, c.y, c.z, 1 + (int) (prog * 4), 1.0, 0.05);
+            if (deathAnim % 10 == 0) playSound(SoundEvents.WARDEN_HEARTBEAT, 4.0F, 0.5F + prog);
+            if (deathAnim % 25 == 0) playSound(SoundEvents.WITHER_HURT, 3.0F, 0.5F + prog * 0.5F);
         }
+        if (deathAnim < DEATH_TICKS) return;
+
+        if (!level().isClientSide && !exploded) {
+            exploded = true;
+            finalExplosion();
+        }
+        deathTime = 19; // el tickDeath normal termina: da la experiencia y elimina la entidad
         super.tickDeath();
+    }
+
+    private void finalExplosion() {
+        ServerLevel sl = (ServerLevel) level();
+        Vec3 c = position().add(0, 1.8, 0);
+        sl.sendParticles(ParticleTypes.EXPLOSION_EMITTER, c.x, c.y, c.z, 1, 0, 0, 0, 0);
+        fx(AntiWitherMod.VOID_SPARK, c.x, c.y, c.z, 300, 2.0, 0.6);
+        fx(AntiWitherMod.BLUE_FLAME, c.x, c.y, c.z, 200, 2.0, 0.4);
+        fx(AntiWitherMod.ENERGY_ORB, c.x, c.y, c.z, 150, 2.0, 0.5);
+        for (int i = 0; i < 64; i++) { // anillo de almas
+            double a = i * Math.PI * 2 / 64;
+            vel(AntiWitherMod.ENERGY_ORB, c, new Vec3(Math.cos(a) * 1.2, 0.05, Math.sin(a) * 1.2));
+        }
+        level().playSound(null, getX(), getY(), getZ(), SoundEvents.GENERIC_EXPLODE.value(), SoundSource.HOSTILE, 6.0F, 0.6F);
+        level().playSound(null, getX(), getY(), getZ(), SoundEvents.ENDER_DRAGON_GROWL, SoundSource.HOSTILE, 4.0F, 0.6F);
+        lightning(sl, getX(), getY(), getZ());
+        for (LivingEntity e : level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(10),
+                e -> e != this && e.isAlive() && !(e instanceof AntiWitherEntity))) {
+            e.hurt(damageSources().explosion(this, this), dmg(e, 15.0F));
+            Vec3 away = e.position().subtract(position()).multiply(1, 0, 1);
+            away = away.lengthSqr() < 0.01 ? new Vec3(1, 0, 0) : away.normalize();
+            e.push(away.x * 1.5, 0.6, away.z * 1.5);
+            e.hurtMarked = true;
+        }
+        breakSphere(level(), blockPosition(), 4, 6.0F, this, 200);
     }
 
     @Override
@@ -568,7 +642,20 @@ public class AntiWitherEntity extends Monster {
         introDone = !tag.contains("IntroDone") || tag.getBoolean("IntroDone");
         spawnTicks = tag.getInt("SpawnTicks");
         introStarted = spawnTicks > 0;
+        if (!introDone && spawnTicks > 0) { // se guardo a mitad de la animacion: se salta
+            introDone = true;
+            spawnTicks = 0;
+            cleanIntro = true;
+            setInvisible(false);
+            setInvulnerable(false);
+        }
         if (hasCustomName()) bossEvent.setName(getDisplayName());
+    }
+
+    @Override
+    public void remove(net.minecraft.world.entity.Entity.RemovalReason reason) {
+        if (introWither != null) { introWither.discard(); introWither = null; }
+        super.remove(reason);
     }
 
     @Override public boolean removeWhenFarAway(double d) { return false; }
