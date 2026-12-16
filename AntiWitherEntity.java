@@ -113,9 +113,7 @@ public class AntiWitherEntity extends Monster {
     @Override
     protected void registerGoals() {
         this.goalSelector.addGoal(1, new CombatGoal());
-        this.goalSelector.addGoal(5, new WaterAvoidingRandomFlyingGoal(this, 1.0) {
-            @Override public boolean canUse() { return introDone && super.canUse(); }
-        });
+        this.goalSelector.addGoal(5, new PatrolGoal());
         this.goalSelector.addGoal(6, new LookAtPlayerGoal(this, Player.class, 32.0F));
         this.targetSelector.addGoal(1, new HurtByTargetGoal(this));
         this.targetSelector.addGoal(2, new NearestAttackableTargetGoal<>(this, LivingEntity.class, 0, false, false, e -> !(e instanceof AntiWitherEntity)));
@@ -175,6 +173,7 @@ public class AntiWitherEntity extends Monster {
         keepAltitude();
         if (tickCount % 5 == 0) breakContactBlocks();
         if (tickCount % 10 == 0) provokeMobs();
+        if (tickCount % 10 == 0) seekTarget();
         float frac = getHealth() / getMaxHealth();
 
         if (!isFieldActive() && fieldsUsed < MAX_FIELDS && frac <= FIELD_TRIGGER) {
@@ -292,6 +291,21 @@ public class AntiWitherEntity extends Monster {
             t.hurt(damageSources().lightningBolt(), dmg(t, 10.0F));
             t.igniteForSeconds(t instanceof Player ? 2 : 4);
         }
+    }
+
+    /** Si no tiene objetivo, busca al ser vivo mas cercano (aunque no lo vea) en 96 bloques. */
+    private void seekTarget() {
+        LivingEntity cur = getTarget();
+        if (cur != null && cur.isAlive()) return;
+        LivingEntity best = null;
+        double bd = Double.MAX_VALUE;
+        for (LivingEntity e : level().getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(128),
+                e -> e != this && e.isAlive() && e.attackable() && !(e instanceof AntiWitherEntity)
+                        && !(e instanceof Player p && (p.isCreative() || p.isSpectator())))) {
+            double d = distanceToSqr(e);
+            if (d < bd) { bd = d; best = e; }
+        }
+        if (best != null) setTarget(best);
     }
 
     /** Los mobs cercanos reaccionan: los que pueden pelear lo atacan, los que no huyen de el. */
@@ -519,6 +533,32 @@ public class AntiWitherEntity extends Monster {
         }
     }
 
+    /** Sin objetivo no se queda quieto: patrulla volando hacia puntos lejanos hasta encontrar algo. */
+    private class PatrolGoal extends Goal {
+        private Vec3 dest;
+        private int timer;
+
+        PatrolGoal() { setFlags(EnumSet.of(Flag.MOVE)); }
+
+        @Override public boolean canUse() { return introDone && getTarget() == null; }
+
+        @Override public void start() { pick(); }
+
+        @Override public boolean canContinueToUse() { return canUse(); }
+
+        private void pick() {
+            double a = random.nextDouble() * Math.PI * 2, d = 30 + random.nextDouble() * 30;
+            double y = Math.max(level().getMinBuildHeight() + 10, Math.min(level().getMaxBuildHeight() - 10, getY() + (random.nextDouble() - 0.5) * 10));
+            dest = new Vec3(getX() + Math.cos(a) * d, y, getZ() + Math.sin(a) * d);
+            timer = 120 + random.nextInt(60);
+        }
+
+        @Override public void tick() {
+            if (dest == null || --timer <= 0 || distanceToSqr(dest) < 9) pick();
+            getMoveControl().setWantedPosition(dest.x, dest.y, dest.z, 1.4);
+        }
+    }
+
     private class CombatGoal extends Goal {
         CombatGoal() { setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK)); }
 
@@ -539,11 +579,11 @@ public class AntiWitherEntity extends Monster {
             double slow = vsPlayer ? 1.3 : 1.0; // ataca menos seguido a jugadores
 
             // Movimiento agresivo: se pega al objetivo y lo rodea rapido
-            double radius = dist > 30 ? 4 : (vsPlayer ? 6 : 9);
+            double radius = dist > 20 ? 1 : (vsPlayer ? 6 : 9);
             double a = tickCount * 0.04 * (hp < 0.5F ? 1.6 : 1.0);
             getMoveControl().setWantedPosition(t.getX() + Math.cos(a) * radius,
                     t.getY() + (vsPlayer ? 3.0 : 7.0) + Math.sin(tickCount * 0.07) * 1.5, t.getZ() + Math.sin(a) * radius,
-                    dist > 30 ? 2.0 : (vsPlayer ? 1.0 : 1.5));
+                    dist > 20 ? 2.8 : (vsPlayer ? 1.0 : 1.5)); // lejos: va directo y muy rapido
 
             if (isFieldActive()) return; // mientras se cura no ataca
 
